@@ -43,7 +43,7 @@ export function createAgent(config: AgentConfig): Agent {
       }
 
       const ctx: Parameters<ToolDefinition['execute']>[1] = {
-        tenantId: userId.startsWith('t:') ? userId.slice(2, userId.indexOf(':')) || userId : 'tenant',
+        tenantId: userId.startsWith('t:') ? userId.slice(2, userId.indexOf(':', 2)) || 'tenant' : 'tenant',
         leadKey: userId,
         messages,
         profile: profiles[userId] ?? {},

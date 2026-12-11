@@ -66,6 +66,10 @@ pnpm install
 
 # (optional) real DB — otherwise everything runs in mock/demo mode
 cp .env.example .env            # fill DATABASE_URL etc, or leave blank
+# For signed Meta webhooks + protected worker routes, set:
+#   WHATSAPP_APP_SECRET=<Meta app secret>
+#   CHATFORGE_INTERNAL_TOKEN=<long random token>
+#   MOCK_MODE=true              # local demo only; production requires a DB
 npx prisma db push && pnpm db:seed
 
 # Terminal 1 — bot worker on :4000
@@ -85,7 +89,8 @@ bash scripts/mock-conversation.sh
 
 ```bash
 pnpm -r typecheck && pnpm -r lint && pnpm -r build
-npx prisma validate
+pnpm test
+DATABASE_URL="postgresql://..." npx prisma validate
 ```
 
 ## Worker API (Fastify :4000)
@@ -99,6 +104,10 @@ npx prisma validate
 | `POST /webhook/paystack` | charge/`subscription` events → mark paid, thank-you |
 | `POST /api/broadcast` | plan-gated broadcast send |
 | `GET /api/gate` | plan usage gate check |
+
+All `/api/*` routes require `X-Internal-Token: <CHATFORGE_INTERNAL_TOKEN>`. `/ingest` is open only when `NODE_ENV != production`; in production it also requires the token. `/webhook/whatsapp` verifies `X-Hub-Signature-256`; `/webhook/paystack` verifies `x-paystack-signature` over the raw body. Missing secrets return 401/503 rather than processing.
+
+The dashboard's `/api/broadcasts` is server-side only: it reads the tenant from the session, forwards the message to `WORKER_URL/api/broadcast` with the shared internal token, and returns the worker's id/queued status. Plan gating, audience filtering, and queueing therefore happen in the worker; a body tenant ID is ignored.
 
 ## Dashboard pages
 
@@ -131,6 +140,11 @@ Until then, everything works through `MockWhatsApp` (logs every outgoing message
 - `DATABASE_URL` → Neon Postgres; run `prisma db push` + `prisma db seed`
 - `REDIS_URL` → Upstash for BullMQ follow-up/broadcast queues
 - `OPENAI_API_KEY` + `OPENAI_BASE_URL=https://openrouter.ai/api/v1` (or OpenAI) → real agent replies
-- `WHATSAPP_TOKEN` + `WHATSAPP_PHONE_NUMBER_ID` → real Meta delivery
+- `WHATSAPP_TOKEN` + `WHATSAPP_PHONE_NUMBER_ID` → real Meta delivery; inbound messages resolve tenant only by this phone number ID (no first-tenant fallback).
+- `WHATSAPP_APP_SECRET` → Meta app secret for `X-Hub-Signature-256` verification (do not leave blank in production)
+- `CHATFORGE_INTERNAL_TOKEN` → shared secret for `/api/*` and production `/ingest`
+- `WORKER_URL` → dashboard URL of the Fastify worker (server-side only; used by `/api/broadcasts`)
 - `PAYSTACK_SECRET_KEY` + `NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY` → real payment links + subscription webhooks
-- `CHATFORGE_SESSION_SECRET` → long random value (auth cookie HMAC)
+- `CHATFORGE_SESSION_SECRET` → long random value (auth cookie HMAC; 32+ chars, not a placeholder)
+- Do not set `MOCK_MODE=true` in production; without a DB, auth returns 503 instead of a demo OWNER session.
+- A production build fails without `CHATFORGE_SESSION_SECRET` by design (fail closed); pass a real 32+ char value at build/runtime.

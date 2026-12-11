@@ -46,7 +46,7 @@ async function main() {
     update: {},
     create: {
       email: 'ada@adasfashion.com',
-      password: 'HASHED_PLACEHOLDER', // replaced by real bcrypt hash on first real password set
+      password: 'b674dce55666da18418f4ec26e90cd9a:4ecbe70828b237c36895685b17f0659472fb891a5754b942e07337e5e6b3e502e425d1949c98b55cc34617d0aa96493adce37d4f92a3c06c75b2c4848f1c4f48', // scrypt hash for demo-password-123
       role: 'OWNER',
       tenantId: tenant.id,
     },

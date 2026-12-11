@@ -1,22 +1,40 @@
-import type { FastifyInstance } from 'fastify';
+import { randomUUID } from 'crypto';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { prisma, dbReady } from './db.js';
 import { createPaymentLink } from './payments.js';
 import { enqueueFollowUp } from './queue.js';
 import { gateConversations, gateBroadcast, sendBroadcast } from './billing.js';
 import { makeAdapter } from './whatsapp/adapter.js';
 import { config } from './config.js';
+import { verifyPaystackSignature } from './security.js';
+
+const MAX_PAYMENT_NGN = 10_000_000;
 
 export function registerWorkerRoutes(app: FastifyInstance) {
   const adapter = makeAdapter();
 
+  const requireInternal = (req: FastifyRequest, reply: FastifyReply) => {
+    if (!config.internalToken) return reply.code(503).send({ ok: false, reason: 'INTERNAL_TOKEN_MISSING' });
+    if (req.headers['x-internal-token'] !== config.internalToken) return reply.code(401).send({ ok: false, reason: 'UNAUTHORIZED' });
+    return null;
+  };
+
   // ---- create a payment request (agent + web both call this) ----
   app.post('/api/payment-request', async (req, reply) => {
+    const denied = requireInternal(req, reply);
+    if (denied) return denied;
     const body = req.body as { tenantId?: string; leadId?: string; amountNgn?: number; description?: string; email?: string };
     if (!body.tenantId || !body.leadId || !body.amountNgn) return reply.code(400).send({ ok: false, reason: 'tenantId, leadId, amountNgn required' });
+    if (!Number.isFinite(body.amountNgn) || body.amountNgn <= 0 || body.amountNgn > MAX_PAYMENT_NGN) {
+      return reply.code(400).send({ ok: false, reason: 'amountNgn must be between ₦1 and ₦10,000,000' });
+    }
 
-    const reference = `chf_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+    const lead = prisma && (await dbReady()) ? await prisma.lead.findFirst({ where: { id: body.leadId, tenantId: body.tenantId } }) : null;
+    if (!lead) return reply.code(404).send({ ok: false, reason: 'LEAD_NOT_FOUND' });
+
+    const reference = `chf_${randomUUID()}`;
     const linkResp = await createPaymentLink({
-      email: body.email || `lead_${body.leadId}@chatforge.local`,
+      email: body.email || (lead as { email?: string }).email || `lead_${lead.id}@chatforge.local`,
       amountNgn: body.amountNgn,
       reference,
       description: body.description,
@@ -27,7 +45,7 @@ export function registerWorkerRoutes(app: FastifyInstance) {
       row = await prisma.paymentRequest.create({
         data: {
           tenantId: body.tenantId,
-          leadId: body.leadId,
+          leadId: lead.id,
           amountNgn: body.amountNgn,
           description: body.description ?? 'Chatforge order',
           paystackLink: linkResp.link,
@@ -38,39 +56,43 @@ export function registerWorkerRoutes(app: FastifyInstance) {
     }
 
     // send the link on WhatsApp + schedule a 48h nudge
-    const lead = prisma && (await dbReady()) ? await prisma.lead.findUnique({ where: { id: body.leadId } }) : null;
-    if (lead) {
-      await adapter.sendMessage(lead.whatsappNumber, `Kindly make payment of ₦${body.amountNgn.toLocaleString('en-NG')} here: ${linkResp.link}`);
-    }
-    const leadPhone = lead?.whatsappNumber;
-    if (leadPhone) enqueueFollowUp(body.leadId, 'PAYMENT_SENT_PENDING_48H', body.tenantId, 48 * 3600_000);
+    await adapter.sendMessage(lead.whatsappNumber, `Kindly make payment of ₦${body.amountNgn.toLocaleString('en-NG')} here: ${linkResp.link}`);
+    enqueueFollowUp(lead.id, 'PAYMENT_SENT_PENDING_48H', body.tenantId, 48 * 3600_000);
 
     return reply.code(201).send({ ok: true, link: linkResp.link, reference, id: row?.id });
   });
 
   // ---- Paystack webhook (charge.success + subscription events) ----
   app.post('/webhook/paystack', async (req, reply) => {
+    const raw = (req as FastifyRequest & { rawBody?: string }).rawBody ?? '';
+    if (!verifyPaystackSignature(config.paystackSecretKey, raw, req.headers['x-paystack-signature'] as string | undefined)) {
+      return reply.code(401).send({ status: 'invalid_signature' });
+    }
     const body = req.body as { event?: string; data?: { reference?: string; status?: string; subscription_code?: string; amount?: number; plan?: { plan_code?: string } } };
     const event = body.event ?? '';
     const data = body.data ?? {};
     console.log(`[paystack-webhook] event=${event} ref=${data.reference}`);
 
     if (event === 'charge.success') {
+      if (!data.reference || typeof data.amount !== 'number' || (data.status && data.status !== 'success')) {
+        return reply.code(400).send({ status: 'invalid_payload' });
+      }
       if (prisma && (await dbReady())) {
-        const pr = await prisma.paymentRequest.updateMany({
-          where: { reference: data.reference },
+        const payment = await prisma.paymentRequest.findFirst({ where: { reference: data.reference } });
+        if (!payment) return reply.send({ status: 'ignored', reason: 'unknown_reference' });
+        if (data.amount !== payment.amountNgn * 100) return reply.send({ status: 'ignored', reason: 'amount_mismatch' });
+
+        const updated = await prisma.paymentRequest.updateMany({
+          where: { id: payment.id, status: 'PENDING' },
           data: { status: 'PAID' },
         });
-        if (pr.count > 0) {
-          const payment = await prisma.paymentRequest.findFirst({ where: { reference: data.reference } });
-          if (payment) {
-            const lead = await prisma.lead.findUnique({ where: { id: payment.leadId } });
-            if (lead) {
-              await prisma.lead.update({ where: { id: lead.id }, data: { status: 'WON', lifetimeValueNgn: { increment: payment.amountNgn } } });
-              await adapter.sendMessage(lead.whatsappNumber, '✅ Payment received! Thank you — your order is being prepared. 🎉');
-              await enqueueFollowUp(lead.id, 'QUOTE_SENT', payment.tenantId, 0);
-            }
-          }
+        if (updated.count === 0) return reply.send({ status: 'ignored', reason: 'already_processed' });
+
+        const lead = await prisma.lead.findFirst({ where: { id: payment.leadId, tenantId: payment.tenantId } });
+        if (lead) {
+          await prisma.lead.update({ where: { id: lead.id }, data: { status: 'WON', lifetimeValueNgn: { increment: payment.amountNgn } } });
+          await adapter.sendMessage(lead.whatsappNumber, '✅ Payment received! Thank you — your order is being prepared. 🎉');
+          await enqueueFollowUp(lead.id, 'QUOTE_SENT', payment.tenantId, 0);
         }
       }
       return reply.send({ status: 'ok' });
@@ -90,6 +112,8 @@ export function registerWorkerRoutes(app: FastifyInstance) {
 
   // ---- broadcast (created by the dashboard; gated by plan) ----
   app.post('/api/broadcast', async (req, reply) => {
+    const denied = requireInternal(req, reply);
+    if (denied) return denied;
     const body = req.body as { tenantId?: string; name?: string; content?: string; audienceFilter?: Record<string, unknown> };
     if (!body.tenantId || !body.name || !body.content) return reply.code(400).send({ ok: false, reason: 'tenantId, name, content required' });
 
@@ -109,6 +133,8 @@ export function registerWorkerRoutes(app: FastifyInstance) {
 
   // ---- gate check helper for the dashboard ----
   app.get('/api/gate', async (req, reply) => {
+    const denied = requireInternal(req, reply);
+    if (denied) return denied;
     const tenantId = String((req.query as Record<string, string>).tenantId || '');
     const conv = await gateConversations(tenantId);
     const bcast = await gateBroadcast(tenantId);

@@ -1,4 +1,4 @@
-import type { ToolDefinition, ToolResult } from './types.js';
+import type { ToolDefinition, ToolResult, AgentContext } from './types.js';
 
 /**
  * Tool interfaces + a factory that wires them to injected data-access clients
@@ -82,6 +82,16 @@ function grabPhone(text: string): string | undefined {
   return m ? m[0] : undefined;
 }
 
+function leadIdFrom(ctx: AgentContext): string {
+  const parts = ctx.leadKey.split(':');
+  return parts.length > 1 ? parts[parts.length - 1]! : ctx.leadKey;
+}
+
+/** The orchestrator owns the tenant/lead key; tools must not treat a phone as a lead ID. */
+function withLead<A extends { leadId?: string }>(fn: (input: A) => ToolResult | Promise<ToolResult>) {
+  return (args: A, ctx: AgentContext) => fn({ ...args, leadId: args.leadId ?? leadIdFrom(ctx) });
+}
+
 export function createToolkit(clients: AgentToolClients): ToolDefinition[] {
   const { getProductInfo, createLead, updateLeadStatus, requestPayment, scheduleFollowUp } = clients;
   return [
@@ -106,28 +116,27 @@ export function createToolkit(clients: AgentToolClients): ToolDefinition[] {
       description: "Move a lead through the funnel: NEW → QUALIFIED → WON / LOST.",
       keywords: ['qualified', 'interested', 'won', 'i dey interested', 'i want', 'i dey buy', 'make i order', 'abeg book', 'send to me'],
       extract: (t) => {
-        const phone = grabPhone(t);
-        const status = /let me|i want|buy|order|send to me/i.test(t) ? 'QUALIFIED' : 'QUALIFIED';
-        return { leadId: phone, status };
+        const status = /won|i dey buy|i want|make i order|send to me/i.test(t) ? 'WON' : /lost|i no dey|not interested/i.test(t) ? 'LOST' : 'QUALIFIED';
+        return { status };
       },
       parameters: { type: 'object', properties: { leadId: { type: 'string' }, status: { type: 'string' } }, required: [] },
-      execute: updateLeadStatus,
+      execute: withLead(updateLeadStatus),
     },
     {
       name: 'requestPayment',
       description: 'Create a Paystack payment link and send it to the customer to pay in ₦.',
       keywords: ['pay', 'payment link', 'account number', 'make i pay', 'transfer', 'pos', 'send pay'],
-      extract: (t) => ({ leadId: grabPhone(t), amountNgn: Number((t.match(/(?:₦|naira)?\s?(\d{4,7})/i) || [])[1] || 0) || undefined, description: 'Store order payment' }),
-      parameters: { type: 'object', properties: { leadId: { type: 'string' }, amountNgn: { type: 'number' } }, required: ['leadId'] },
-      execute: requestPayment,
+      extract: (t) => ({ amountNgn: Number((t.match(/(?:₦|naira)?\s?(\d{4,7})/i) || [])[1] || 0) || undefined, description: 'Store order payment' }),
+      parameters: { type: 'object', properties: { leadId: { type: 'string' }, amountNgn: { type: 'number' } }, required: [] },
+      execute: withLead(requestPayment),
     },
     {
       name: 'scheduleFollowUp',
       description: 'Enqueue the follow-up drip sequence for a lead (e.g. NEW_LEAD or QUOTE_SENT).',
       keywords: ['follow up', 'remind', 'sequence', 'schedule'],
-      extract: (t) => ({ leadId: grabPhone(t), trigger: Object('NEW_LEAD') }),
+      extract: (t) => ({ trigger: /quote|sent|past/i.test(t) ? 'QUOTE_SENT' : /pay|pending/i.test(t) ? 'PAYMENT_SENT_PENDING_48H' : 'NEW_LEAD' }),
       parameters: { type: 'object', properties: { leadId: { type: 'string' }, trigger: { type: 'string' } }, required: [] },
-      execute: scheduleFollowUp,
+      execute: withLead(scheduleFollowUp),
     },
   ];
 }

@@ -2,7 +2,10 @@ import 'dotenv/config';
 
 export const config = {
   port: Number(process.env.PORT || 4000),
+  nodeEnv: process.env.NODE_ENV || 'development',
   whatsappVerifyToken: process.env.WHATSAPP_VERIFY_TOKEN || 'chatforge_verify',
+  whatsappAppSecret: process.env.WHATSAPP_APP_SECRET || '',
+  internalToken: process.env.CHATFORGE_INTERNAL_TOKEN || '',
   whatsappToken: process.env.WHATSAPP_TOKEN || '',
   whatsappPhoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID || '',
   openaiApiKey: process.env.OPENAI_API_KEY || '',

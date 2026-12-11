@@ -41,15 +41,39 @@ export async function processScheduled(job: { leadId: string; tenantId: string; 
   if (!pending) return;
   await adapter.sendMessage(lead.whatsappNumber, pending.content);
   await prisma.scheduledMessage.update({ where: { id: pending.id }, data: { status: 'SENT' } });
-  // if more steps remain in the sequence, they were pre-enqueued at schedule time
+}
+
+export async function processBroadcastJob(payload: { tenantId: string; content: string; to: string[]; broadcastId?: string }) {
+  if (!(await dbReady()) || !prisma) return { sent: 0, failed: payload.to.length };
+  let sent = 0;
+  let failed = 0;
+  for (const to of payload.to) {
+    const r = await adapter.sendMessage(to, payload.content);
+    if (r.ok) sent++;
+    else failed++;
+  }
+  if (payload.broadcastId) {
+    await prisma.broadcast.update({
+      where: { id: payload.broadcastId },
+      data: { status: 'SENT', stats: { sent, delivered: sent, read: 0, failed } },
+    });
+  }
+  return { sent, failed };
 }
 
 export function startWorkers() {
-  if (!followUpQueue) return;
-  const worker = new Worker('followup', async (job) => processScheduled(job.data as { leadId: string; tenantId: string }), {
-    connection: { url: config.redisUrl },
-  });
-  worker.on('failed', (job, err) => console.error('[followup] job failed:', job?.id, err?.message));
+  if (followUpQueue) {
+    const worker = new Worker('followup', async (job) => processScheduled(job.data as { leadId: string; tenantId: string }), {
+      connection: { url: config.redisUrl },
+    });
+    worker.on('failed', (job, err) => console.error('[followup] job failed:', job?.id, err?.message));
+  }
+  if (broadcastQueue) {
+    const worker = new Worker('broadcast', async (job) => processBroadcastJob(job.data as { tenantId: string; content: string; to: string[]; broadcastId?: string }), {
+      connection: { url: config.redisUrl },
+    });
+    worker.on('failed', (job, err) => console.error('[broadcast] job failed:', job?.id, err?.message));
+  }
 }
 
 export function stopWorkers() {

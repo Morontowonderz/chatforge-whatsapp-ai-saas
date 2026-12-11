@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { verifyPassword } from '@/lib/password';
 import { createSession } from '@/lib/session';
 import { prisma, dbReady } from '@/lib/db';
+import { demoSessionResponse } from '@/lib/mock-mode';
 
 export async function POST(req: Request) {
   const body = (await req.json().catch(() => ({}))) as { email?: string; password?: string };
@@ -9,8 +10,7 @@ export async function POST(req: Request) {
   const password = body.password || '';
 
   if (!(await dbReady()) || !prisma) {
-    await createSession({ userId: 'demo-user', tenantId: 'demo-tenant', email: email || 'ada@adasfashion.com', role: 'OWNER' });
-    return NextResponse.json({ ok: true, demo: true, redirect: '/dashboard' });
+    return demoSessionResponse(email, '/dashboard');
   }
 
   const user = await prisma.tenantUser.findFirst({ where: { email } });

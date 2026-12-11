@@ -100,7 +100,7 @@ model Tenant {
   slug                 String            @unique
   plan                 Plan              @default(FREE)
   status               TenantStatus      @default(TRIAL)
-  whatsappPhoneId      String?
+  whatsappPhoneId      String? @unique
   whatsappToken        String? // never fill at runtime outside secrets
   paystackCustomerCode String?
   billingEmail         String?
@@ -123,7 +123,7 @@ model Tenant {
 model TenantUser {
   id       String   @id @default(cuid())
   email    String
-  password String   // bcrypt hash
+  password String   // scrypt hash (salt:hash)
   role     UserRole @default(OWNER)
   tenantId String
   tenant   Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -245,7 +245,7 @@ model PaymentRequest {
   amountNgn    Int
   description  String
   paystackLink String?
-  reference    String?
+  reference    String? @unique
   status       PaymentStatus @default(PENDING)
   createdAt    DateTime      @default(now())
 

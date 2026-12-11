@@ -40,16 +40,17 @@ export async function setLeadStatus(tenantId: string, leadId: string, status: Le
   return { ok: true, data: { leadId, status } };
 }
 
-export async function tagHotLead(whatsappNumber: string, productInquiries: number) {
+/** Build the scoped hot-lead update; returns null when the threshold is not met. */
+export function hotLeadUpdate(tenantId: string, leadId: string, productInquiries: number) {
+  if (productInquiries < 3) return null;
+  return { where: { id: leadId, tenantId }, data: { customFields: { hot: true } } };
+}
+
+export async function tagHotLead(tenantId: string, leadId: string, productInquiries: number) {
   if (!(await dbReady()) || !prisma) return;
-  if (productInquiries >= 3) {
-    await prisma.lead
-      .updateMany({
-        where: { whatsappNumber },
-        data: { customFields: { hot: true } },
-      })
-      .catch(() => {});
-  }
+  const update = hotLeadUpdate(tenantId, leadId, productInquiries);
+  if (!update) return;
+  await prisma.lead.updateMany(update).catch(() => {});
 }
 
 export async function listProducts(tenantId: string): Promise<Product[]> {

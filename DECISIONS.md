@@ -49,3 +49,23 @@ Next.js 15 made `params` async. Every dynamic page and route handler uses `{ par
 
 ## 14. Analytics rendered with CSS bars, not recharts
 The contract lists recharts. To keep the bundle lean and avoid a native-render dependency that can break `next build`, the analytics page renders functional bar charts with styled divs (intent distribution, lead funnel, AI vs human). Recharts is a drop-in visual swap, no data-shape change. Logged as a conscious trade-off; acceptance criterion "Analytics page functional" is met.
+
+## 15. Fail-closed security defaults (2026-12-10)
+- Meta/Paystack webhooks verify HMAC over the raw body; missing secret or invalid signature is rejected (401), never processed.
+- `/api/*` worker routes and production `/ingest` require `X-Internal-Token`; missing token returns 401/503. `/ingest` stays open only outside production for local tests.
+- Production requires `CHATFORGE_SESSION_SECRET` (32+ chars, not a known default); sessions expire after 7 days and are `Secure` in production. Demo login is available only outside production (or explicit `MOCK_MODE`); production without a DB returns 503 instead of a demo OWNER.
+- Paystack `charge.success` must be `success`, amount must equal `amountNgn * 100`, and the transition is conditional `PENDING -> PAID`; `PaymentRequest.reference` is unique.
+- Lead IDs come from the orchestrator key `t:<tenantId>:<leadId>`; tool wrappers inject that DB lead ID and never treat a phone number as a lead ID. Tenant is parsed from the `t:` prefix.
+- Follow-up scheduling creates every planned step; the broadcast queue has a consumer and applies its audience filter. Plan gates default to `FREE` (fail closed) when the DB is unavailable.
+- Covered by `pnpm test` (signature, tool lead-id/status/trigger, follow-up plan) plus `scripts/test-webhook.sh` (signed/unsigned Meta webhooks, duplicate skip, production `/ingest` token).
+
+## 16. Strict tenant mapping and scoped hot-lead tagging (2026-12-10)
+- Inbound WhatsApp messages resolve their tenant only by `whatsappPhoneId`; a missing setting or unmapped phone ID returns `skipped: 'no_tenant_mapping'` and logs, never falls back to the first tenant.
+- `tagHotLead` now takes `tenantId` + `leadId` and updates `where: { id, tenantId }`. The pure `hotLeadUpdate` helper is covered by `tests/tenant-isolation.test.ts`; a phone number alone cannot tag a lead.
+- Trade-off: deployments must set `WHATSAPP_PHONE_NUMBER_ID` and map it to a tenant, or inbound messages will be skipped rather than cross-contaminated.
+
+## 17. Dashboard broadcasts go through the gated worker path (2026-12-10)
+- `apps/web/src/app/api/broadcasts/route.ts` takes the tenant from the session, forwards to `WORKER_URL/api/broadcast` with the shared `CHATFORGE_INTERNAL_TOKEN`, and ignores any body tenant ID.
+- Plan gating, audience filtering, and queueing happen in the worker; the web route no longer sends synchronously or bypasses `gateBroadcast`.
+- Without `WORKER_URL`/token, non-production returns a demo log response; production returns 503 instead of bypassing the gate.
+- `buildBroadcastPayload` is covered by `tests/broadcast-route.test.ts`.

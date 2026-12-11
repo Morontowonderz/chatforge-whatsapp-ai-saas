@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { createAgent, createToolkit, MockLLM, buildSystemPrompt, greetingFor, type Agent, type AgentToolClients, type ProductInfoData, type ToolResult } from '@chatforge/ai-agent-core';
 import type { TenantSettings, Product } from '@chatforge/shared-types';
 import { prisma, dbReady, haveDb } from './db.js';
@@ -23,8 +24,12 @@ export function getAgentForTenant(ctx: TenantAgentCtx): Agent {
   const clients: AgentToolClients = {
     getProductInfo({ query }): ToolResult<ProductInfoData> {
       const q = (query ?? '').toLowerCase();
-      const match = (ctx.products.find((p) => p.name.toLowerCase().includes(q)) || ctx.products[0] || null);
-      if (!match) return { ok: true, data: { name: '—', priceNgn: 0, inStock: false } };
+      const tokens = q.split(/\s+/).filter((w) => w.length > 2);
+      const match = ctx.products.find((p) => {
+        const name = p.name.toLowerCase();
+        return name.includes(q) || tokens.some((w) => name.includes(w));
+      });
+      if (!match) return { ok: false, error: 'PRODUCT_NOT_FOUND' };
       return {
         ok: true,
         data: {
@@ -45,9 +50,30 @@ export function getAgentForTenant(ctx: TenantAgentCtx): Agent {
       return setLeadStatus(ctx.tenantId, leadId ?? '', st);
     },
     async requestPayment({ leadId, amountNgn, description }) {
-      const amount = amountNgn ?? ctx.products[0]?.priceNgn ?? 0;
-      const reference = `chf_${Date.now()}`;
-      const p = await createPaymentLink({ email: `${leadId ?? 'lead'}@chatforge.local`, amountNgn: amount, reference, description: description ?? 'Chatforge order' });
+      const lead = leadId && prisma && (await dbReady()) ? await prisma.lead.findFirst({ where: { id: leadId, tenantId: ctx.tenantId } }) : null;
+      if (!lead) return { ok: false, error: 'LEAD_NOT_FOUND' };
+      const amount = amountNgn ?? 0;
+      if (!amount) return { ok: false, error: 'AMOUNT_REQUIRED' };
+      const reference = `chf_${randomUUID()}`;
+      const p = await createPaymentLink({
+        email: (lead as { email?: string }).email || `lead_${lead.id}@chatforge.local`,
+        amountNgn: amount,
+        reference,
+        description: description ?? 'Chatforge order',
+      });
+      if (await dbReady() && prisma) {
+        await prisma.paymentRequest.create({
+          data: {
+            tenantId: ctx.tenantId,
+            leadId: lead.id,
+            amountNgn: amount,
+            description: description ?? 'Chatforge order',
+            paystackLink: p.link,
+            reference,
+            status: 'PENDING',
+          },
+        });
+      }
       return { ok: true, data: { link: p.link, reference: p.reference, amountNgn: amount } };
     },
     async scheduleFollowUp({ leadId, trigger }) {

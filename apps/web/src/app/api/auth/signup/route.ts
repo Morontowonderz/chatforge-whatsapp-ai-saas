@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { hashPassword } from '@/lib/password';
 import { createSession } from '@/lib/session';
 import { prisma, dbReady } from '@/lib/db';
+import { demoSessionResponse } from '@/lib/mock-mode';
 
 export async function POST(req: Request) {
   const body = (await req.json().catch(() => ({}))) as { name?: string; email?: string; password?: string; businessName?: string };
@@ -13,9 +14,8 @@ export async function POST(req: Request) {
   }
 
   if (!(await dbReady()) || !prisma) {
-    // Demo mode: return a demo session so the whole flow still works locally.
-    await createSession({ userId: 'demo-user', tenantId: 'demo-tenant', email: email || 'ada@adasfashion.com', role: 'OWNER' });
-    return NextResponse.json({ ok: true, demo: true, redirect: '/onboarding' });
+    // Demo mode only outside production; production returns 503 instead of a demo OWNER.
+    return demoSessionResponse(email, '/onboarding');
   }
 
   const existing = await prisma.tenantUser.findFirst({ where: { email } });

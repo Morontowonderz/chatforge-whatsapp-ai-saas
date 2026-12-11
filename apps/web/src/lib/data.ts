@@ -76,7 +76,7 @@ export async function getTenantData(tenantId: string) {
       aiHandled: c.aiHandled,
       lastMessageAt: c.lastMessageAt ?? c.createdAt,
     })),
-    messages: DEMO.messages,
+    messages: [],
     products: products.map((p) => ({ id: p.id, name: p.name, description: p.description, priceNgn: p.priceNgn, category: p.category, inStock: p.inStock })),
     broadcasts: broadcasts.map((b) => ({ id: b.id, name: b.name, content: b.content, status: b.status, stats: (b.stats as { sent: number; delivered: number; read: number; failed: number }) })),
     invoices: invoices.map((i) => ({ id: i.reference ?? i.id, amountNgn: i.amountNgn, status: 'paid', issued: i.createdAt.toISOString().slice(0, 10) })),
@@ -87,6 +87,48 @@ export async function getTenantData(tenantId: string) {
       revenueNgn: revenue._sum.amountNgn ?? 0,
       aiResolutionRate: monthConv > 0 ? Math.round((aiMsgs / Math.max(1, monthConv)) * 100) / 100 : 0,
     },
+  };
+}
+
+export async function getConversationData(tenantId: string, conversationId: string) {
+  const tenantIdSafe = tenantId || DEMO.tenant.id;
+  if (!(await dbReady()) || !prisma) {
+    return {
+      mode: 'demo',
+      tenantId: tenantIdSafe,
+      conversation: { id: 'c1', leadName: 'Chika Okafor', whatsappNumber: '+234****1000', status: 'ACTIVE', aiHandled: true },
+      messages: DEMO.messages,
+    };
+  }
+
+  const tenant = await prisma.tenant.findUnique({ where: { id: tenantIdSafe } });
+  if (!tenant) return null;
+
+  const conversation = await prisma.conversation.findFirst({
+    where: { id: conversationId, tenantId: tenantIdSafe },
+    include: { lead: true, messages: { orderBy: { timestamp: 'asc' } } },
+  });
+  if (!conversation) return null;
+
+  return {
+    mode: 'db',
+    tenantId: tenantIdSafe,
+    tenant: {
+      id: tenant.id,
+      name: tenant.name,
+      slug: tenant.slug,
+      plan: tenant.plan,
+      businessDescription: (tenant.settings as { businessDescription?: string } | undefined)?.businessDescription ?? '',
+      pidginEnabled: (tenant.settings as { pidginEnabled?: boolean } | undefined)?.pidginEnabled ?? false,
+    },
+    conversation: {
+      id: conversation.id,
+      leadName: conversation.lead?.name ?? conversation.lead?.whatsappNumber ?? conversation.leadId,
+      whatsappNumber: conversation.lead?.whatsappNumber ?? '',
+      status: conversation.status,
+      aiHandled: conversation.aiHandled,
+    },
+    messages: conversation.messages.map((m) => ({ id: m.id, role: m.role, content: m.content, intent: m.intent ?? undefined, ts: m.timestamp.toISOString() })),
   };
 }
 

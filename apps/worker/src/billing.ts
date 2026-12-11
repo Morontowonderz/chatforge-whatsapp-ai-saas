@@ -1,7 +1,7 @@
 import { config } from './config.js';
 import { prisma, dbReady } from './db.js';
 import { makeAdapter } from './whatsapp/adapter.js';
-import { broadcastQueue, followUpQueue } from './queue.js';
+import { broadcastQueue, followUpQueue, processBroadcastJob } from './queue.js';
 
 /**
  * Plan & feature gating (₦/mo). FREE ₦0, BASIC ₦15,000, PRO ₦35,000,
@@ -22,7 +22,7 @@ export const PLAN_QUOTAS = {
 } as const;
 
 export async function getTenantPlan(tenantId: string): Promise<keyof typeof PLAN_QUOTAS> {
-  if (!(await dbReady()) || !prisma) return 'PRO';
+  if (!(await dbReady()) || !prisma) return 'FREE';
   const tenant = await prisma.tenant.findUnique({ where: { id: tenantId } });
   return ((tenant?.plan as string) || 'FREE') as keyof typeof PLAN_QUOTAS;
 }
@@ -59,24 +59,20 @@ export async function sendBroadcast(tenantId: string, broadcastId: string) {
   }
   const b = await prisma.broadcast.findUnique({ where: { id: broadcastId } });
   if (!b) throw new Error('Broadcast not found');
-  const leads = await prisma.lead.findMany({ where: { tenantId } });
-  const adapter = makeAdapter();
-  let sent = 0;
-  const payload = { tenantId, content: b.content, to: leads.map((l) => l.whatsappNumber) };
+  const audience = (b.audienceFilter as { audience?: string } | null)?.audience;
+  const leads = await prisma.lead.findMany({
+    where: {
+      tenantId,
+      ...(audience === 'hot' ? { status: { in: ['QUALIFIED', 'WON'] as const } } : {}),
+      ...(audience === 'won' ? { status: 'WON' as const } : {}),
+    },
+  });
+  const payload = { tenantId, content: b.content, to: leads.map((l) => l.whatsappNumber), broadcastId: b.id };
   if (broadcastQueue) {
     await broadcastQueue.add('send', payload, { attempts: 3 });
-  } else {
-    // mock: send immediately (no real WhatsApp), update stats
-    for (const to of payload.to) {
-      const r = await adapter.sendMessage(to, payload.content);
-      if (r.ok) sent++;
-    }
-    await prisma.broadcast.update({
-      where: { id: broadcastId },
-      data: { status: 'SENT', stats: { sent, delivered: sent, read: 0, failed: leads.length - sent } },
-    });
+    return { sent: 0 };
   }
-  return { sent };
+  return processBroadcastJob(payload);
 }
 
 export { followUpQueue };

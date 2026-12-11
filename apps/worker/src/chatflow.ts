@@ -30,10 +30,17 @@ export async function processIncoming(msg: IncomingMessage): Promise<Record<stri
 
   if (!prisma) return { skipped: 'no_db' };
 
-  // Resolve tenant by WhatsApp phone id, else the first demo tenant.
-  let tenant = await prisma.tenant.findFirst({ where: { whatsappPhoneId: config.whatsappPhoneNumberId || undefined } });
-  if (!tenant) tenant = await prisma.tenant.findFirst();
-  if (!tenant) return { skipped: 'no_tenant' };
+  // Resolve tenant strictly by WhatsApp phone number ID. Never fall back to the
+  // first tenant: that would write another business's messages into this one.
+  if (!config.whatsappPhoneNumberId) {
+    console.warn('[chatflow] WHATSAPP_PHONE_NUMBER_ID is not set; cannot map inbound WhatsApp tenant; skipping');
+    return { skipped: 'no_tenant_mapping' };
+  }
+  const tenant = await prisma.tenant.findFirst({ where: { whatsappPhoneId: config.whatsappPhoneNumberId } });
+  if (!tenant) {
+    console.warn(`[chatflow] no tenant mapped for phone number id ${config.whatsappPhoneNumberId}; skipping message from ${msg.from}`);
+    return { skipped: 'no_tenant_mapping' };
+  }
   const tenantId = tenant.id;
 
   const lead = await getOrCreateLead(tenantId, msg.from, msg.profileName);
@@ -48,12 +55,12 @@ export async function processIncoming(msg: IncomingMessage): Promise<Record<stri
 
   const ctx = await loadTenantCtx(tenantId);
   const agent = getAgentForTenant(ctx);
-  const result = await agent.handle(`${tenantId}:${lead.id}`, text);
+  const result = await agent.handle(`t:${tenantId}:${lead.id}`, text);
   // hot-lead tagging: count product-intent messages in this conversation
   const inquiryCount = await prisma.message.count({
     where: { conversationId: conversation.id, intent: { in: ['INQUIRY_PRODUCT', 'PRICE_QUOTE', 'BOOKING_ORDER'] } },
   });
-  await tagHotLead(msg.from, inquiryCount);
+  await tagHotLead(tenantId, lead.id, inquiryCount);
 
   // Persist the agent's reply
   await prisma.message.create({
