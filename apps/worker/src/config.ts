@@ -22,3 +22,8 @@ export const config = {
 export function isMockMode() {
   return !config.whatsappToken;
 }
+
+/** Demo data must never reach a live WhatsApp connection or production worker. */
+export function requiresLiveDatabase(settings: Pick<typeof config, 'nodeEnv' | 'whatsappToken'> = config): boolean {
+  return settings.nodeEnv === 'production' || Boolean(settings.whatsappToken);
+}

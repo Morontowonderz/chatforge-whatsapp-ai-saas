@@ -1,3 +1,4 @@
+import { requiresLiveDatabase } from './config.js';
 import { randomUUID } from 'crypto';
 import { createAgent, createToolkit, MockLLM, buildSystemPrompt, greetingFor, type Agent, type AgentToolClients, type ProductInfoData, type ToolResult } from '@chatforge/ai-agent-core';
 import type { TenantSettings, Product } from '@chatforge/shared-types';
@@ -114,6 +115,7 @@ export function getAgentForTenant(ctx: TenantAgentCtx): Agent {
 
 export async function loadTenantCtx(tenantId: string): Promise<TenantAgentCtx> {
   if (!(await dbReady()) || !prisma) {
+    if (requiresLiveDatabase()) throw new Error('Database unavailable; tenant context cannot be verified');
     return {
       tenantId: tenantId || 'demo-tenant',
       businessName: "Ada's Fashion Store",
