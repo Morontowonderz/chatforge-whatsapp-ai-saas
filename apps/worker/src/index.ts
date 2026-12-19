@@ -1,8 +1,8 @@
 import Fastify, { type FastifyInstance, type FastifyRequest, type FastifyReply } from 'fastify';
-import { config } from './config.js';
+import { config, requiresLiveDatabase } from './config.js';
 import { normalizeMetaWebhook, type IncomingMessage } from './normalize.js';
 import { makeAdapter } from './whatsapp/adapter.js';
-import { haveDb } from './db.js';
+import { dbReady, haveDb } from './db.js';
 import { processIncoming } from './chatflow.js';
 import { registerWorkerRoutes } from './routes.js';
 import { startWorkers, stopWorkers } from './queue.js';
@@ -47,13 +47,21 @@ function rateLimited(from: string): boolean {
 
 // ---- handler ----
 async function handleIncoming(msg: IncomingMessage) {
+  if (requiresLiveDatabase() && !(await dbReady())) return { unavailable: 'database' };
   if (isDuplicate(msg.id)) return { skipped: 'duplicate' };
   if (rateLimited(msg.from)) return { skipped: 'rate_limited' };
-  return processIncoming(msg);
+  const result = await processIncoming(msg);
+  // A pre-processing outage has no side effects and can safely be retried.
+  if (result.unavailable === 'database') seen.delete(msg.id);
+  return result;
 }
 
 // ---- routes ----
-app.get('/health', async () => ({ status: 'ok', db: haveDb(), adapter: makeAdapter().name, ts: Date.now() }));
+app.get('/health', async (_req, reply) => {
+  const db = await dbReady();
+  const unavailable = requiresLiveDatabase() && !db;
+  return reply.code(unavailable ? 503 : 200).send({ status: unavailable ? 'unavailable' : 'ok', db, adapter: makeAdapter().name, ts: Date.now() });
+});
 
 // WhatsApp webhook GET: verify challenge
 app.get('/webhook/whatsapp', async (req, reply) => {
@@ -75,7 +83,9 @@ app.post('/webhook/whatsapp', async (req, reply) => {
   const messages = normalizeMetaWebhook(body);
   const results = [];
   for (const m of messages) {
-    results.push(await handleIncoming(m));
+    const result = await handleIncoming(m);
+    if (result.unavailable === 'database') return reply.code(503).send({ status: 'database_unavailable' });
+    results.push(result);
   }
   return reply.code(200).send({ status: 'ok', processed: messages.length, results });
 });
@@ -95,6 +105,7 @@ app.post('/ingest', async (req, reply) => {
     text: body.text ?? '',
   };
   const result = await handleIncoming(msg);
+  if (result.unavailable === 'database') return reply.code(503).send({ ok: false, reason: 'DATABASE_UNAVAILABLE' });
   return reply.code(200).send({ ok: true, result });
 });
 

@@ -24,7 +24,6 @@ let probing: Promise<boolean> | null = null;
  */
 export async function dbReady(): Promise<boolean> {
   if (!prisma) return false;
-  if (ready) return true;
   if (probing) return probing;
   if (Date.now() - lastProbe < 2000) return ready;
 

@@ -4,7 +4,7 @@ import { classifyIntent, isEscalation } from './intent.js';
 import { getOrCreateLead, getOrCreateConversation, setLeadStatus, tagHotLead } from './crm.js';
 import { getAgentForTenant, loadTenantCtx } from './agent.js';
 import { makeAdapter } from './whatsapp/adapter.js';
-import { config } from './config.js';
+import { config, requiresLiveDatabase } from './config.js';
 
 const adapter = makeAdapter();
 
@@ -18,6 +18,7 @@ export async function processIncoming(msg: IncomingMessage): Promise<Record<stri
   const intent = classifyIntent(text);
 
   if (!(await dbReady())) {
+    if (requiresLiveDatabase()) return { unavailable: 'database' };
     // Mock mode: run the agent against the demo tenant context (no DB persistence).
     const ctx = await loadTenantCtx('demo-tenant');
     const agent = getAgentForTenant(ctx);
